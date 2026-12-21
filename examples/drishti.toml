@@ -1,0 +1,26 @@
+# Example settings for `drishti annotate --config examples/drishti.toml`.
+# Command-line flags override anything set here. Class names must exist in the
+# model; list them with `drishti classes --weights yolo11n.pt`.
+
+[model]
+weights = "yolo11n.pt"   # stock COCO-80 model; replace with your own fine-tuned weights
+imgsz = 640
+# device = "cpu"         # or "0" for the first CUDA GPU; omit to let ultralytics choose
+iou = 0.7
+
+[filter]
+min_confidence = 0.25
+# Only keep classes that matter for a first-pass triage of street-level imagery.
+include_classes = ["person", "car", "truck", "bus", "boat", "bicycle", "motorcycle"]
+min_box_area = 64        # pixels^2; drops tiny slivers
+
+[filter.class_thresholds]
+person = 0.35
+
+[input]
+recursive = true
+
+[output]
+formats = ["yolo", "coco"]
+save_annotated = true
+yolo_confidence_column = false

@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
+# model weights are downloaded on demand, never committed
+*.pt
+*.onnx
+# default output folder used in docs
+runs/
+out/
+requirements-audit.txt

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DRISHTI review</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header>
+    <h1>DRISHTI review</h1>
+    <span id="counts" aria-live="polite"></span>
+    <label>Show boxes &ge; <output id="conf-out">0.00</output>
+      <input id="conf" type="range" min="0" max="1" step="0.05" value="0">
+    </label>
+    <label><input id="only-pending" type="checkbox"> only pending</label>
+  </header>
+  <main>
+    <nav aria-label="Images"><ol id="list"></ol></nav>
+    <section id="viewer" aria-live="polite">
+      <p id="file"></p>
+      <div id="stage"><img id="img" alt=""><svg id="overlay" aria-hidden="true"></svg></div>
+      <div id="controls">
+        <button id="accept" type="button" title="Accept (a)">Accept</button>
+        <button id="reject" type="button" title="Reject (r)">Reject</button>
+        <button id="reset" type="button" title="Back to pending (p)">Pending</button>
+        <input id="note" type="text" maxlength="500" placeholder="Optional note">
+        <span class="hint">j / k = next / previous</span>
+      </div>
+      <ul id="dets"></ul>
+      <p id="error" role="alert"></p>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
