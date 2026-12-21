@@ -1,14 +1,15 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 authors:
-- family-names: "Singh"
-  given-names: "Kanavjeet"
-title: "DRISHTI: Disaster Responsive Intelligent Simulator Tracking Interface"
-version: 1.0.0
-date-released: 2026-02-03
+  - family-names: "Singh"
+    given-names: "Kanav Jeet"
+title: "DRISHTI: YOLO auto-labelling and review helper for disaster-response imagery"
+version: 0.2.0
+license: "MIT"
+repository-code: "https://github.com/KanavjeetS/DRISHTI---Disaster-Responsive-Intelligent-Simulator-Tracking-Interface"
 keywords:
-  - "disaster management"
   - "computer vision"
   - "yolo"
   - "auto-annotation"
-license: "MIT"
+  - "dataset labelling"
+  - "disaster response"
