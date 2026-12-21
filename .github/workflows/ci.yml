@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: lint, types, tests (py${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      # The yolo extra (PyTorch) is deliberately not installed: tests use a fake detector.
+      - run: uv sync --locked --extra review --group dev
+      - run: uv run ruff format --check
+      - run: uv run ruff check
+      - run: uv run mypy
+      - run: uv run pytest --cov --cov-report=term-missing --cov-report=xml --cov-fail-under=90
+      - name: Coverage summary
+        if: always() && matrix.python == '3.13'
+        run: |
+          {
+            echo '### Coverage'
+            echo '```'
+            uv run coverage report --format=text | tail -n 25
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+      - run: uv sync --locked --group dev --no-install-project
+      # Audit every locked package, including the optional yolo/review extras, without
+      # installing PyTorch.
+      - run: uv export --locked --all-extras --no-dev --no-emit-project --format requirements-txt -o requirements-audit.txt
+      - run: uv run pip-audit -r requirements-audit.txt --no-deps --disable-pip

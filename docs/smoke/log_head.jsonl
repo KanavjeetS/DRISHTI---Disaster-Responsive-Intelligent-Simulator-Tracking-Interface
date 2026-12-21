@@ -1,0 +1,5 @@
+{"ts": "2026-12-21T14:54:13.247+00:00", "level": "info", "logger": "drishti", "event": "batch_started", "source": "data/samples", "images": 98}
+{"ts": "2026-12-21T14:54:13.495+00:00", "level": "info", "logger": "drishti", "event": "image_processed", "image": "000000013182_jpg.rf.a190c0c4e1a6299e8ce517e4ec2b654a.jpg", "n": 1, "of": 98, "raw": 4, "kept": 4, "ms": 247.3}
+{"ts": "2026-12-21T14:54:13.572+00:00", "level": "info", "logger": "drishti", "event": "image_processed", "image": "000000014432_jpg.rf.ca4d67886840701676c36b8db4870411.jpg", "n": 2, "of": 98, "raw": 1, "kept": 1, "ms": 77.1}
+{"ts": "2026-12-21T14:54:20.352+00:00", "level": "info", "logger": "drishti", "event": "batch_finished", "images_total": 98, "images_ok": 98, "images_failed": 0, "detections_total": 181, "elapsed_s": 7.104}
+{"ts": "2026-12-21T14:54:20.367+00:00", "level": "info", "logger": "drishti", "event": "outputs_written", "out": "runs/smoke"}
