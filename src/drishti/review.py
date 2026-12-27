@@ -9,19 +9,28 @@ checked to resolve inside the recorded source folder.
 
 from __future__ import annotations
 
-import json
+import mimetypes
 import secrets
 from importlib import resources
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from drishti.errors import DrishtiError
 from drishti.export import COCO_FILE, SUMMARY_FILE, read_coco
-from drishti.review_store import MAX_NOTE_LEN, Status, load_reviews, record_review, review_counts
+from drishti.review_store import (
+    MAX_NOTE_LEN,
+    Status,
+    annotation_snapshot,
+    load_reviews,
+    record_review,
+    review_counts,
+    run_sources,
+    verified_source_bytes,
+)
 
 _CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
@@ -47,10 +56,11 @@ def create_app(out_dir: Path, token: str) -> FastAPI:
             f"{out_dir} does not look like a drishti output folder "
             f"(need {SUMMARY_FILE} and {COCO_FILE})"
         )
-    source_root = Path(
-        json.loads(summary_path.read_text(encoding="utf-8"))["source_root"]
-    ).resolve()
+    snapshot = annotation_snapshot(out_dir)
+    _, _, summary_snapshot = run_sources(out_dir, snapshot)
     names, results = read_coco(out_dir / COCO_FILE)
+    if annotation_snapshot(out_dir) != snapshot:
+        raise DrishtiError("annotations changed; reopen review")
 
     app = FastAPI(title="DRISHTI review", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -94,7 +104,14 @@ def create_app(out_dir: Path, token: str) -> FastAPI:
 
     @app.get("/api/items", dependencies=[Depends(require_token)])
     def items() -> dict[str, Any]:
-        reviews = load_reviews(out_dir)
+        try:
+            if annotation_snapshot(out_dir) != snapshot:
+                raise DrishtiError("annotations changed; reopen review")
+            if run_sources(out_dir, snapshot)[2] != summary_snapshot:
+                raise DrishtiError("run summary changed; reopen review")
+            reviews = load_reviews(out_dir)
+        except DrishtiError as exc:
+            raise HTTPException(status_code=409, detail="review state invalid or stale") from exc
         return {
             "classes": names,
             "counts": review_counts([r.relpath for r in results], reviews),
@@ -121,16 +138,38 @@ def create_app(out_dir: Path, token: str) -> FastAPI:
         }
 
     @app.get("/api/image/{index}", dependencies=[Depends(require_token)])
-    def image(index: int) -> FileResponse:
-        path = (source_root / item(index).relpath).resolve()
-        if not path.is_relative_to(source_root) or not path.is_file():
-            raise HTTPException(status_code=404, detail="image not available")
-        return FileResponse(path)
+    def image(index: int) -> Response:
+        rel = item(index).relpath
+        try:
+            content, _ = verified_source_bytes(out_dir, rel, snapshot, summary_snapshot)
+        except DrishtiError as exc:
+            raise HTTPException(
+                status_code=409, detail="source image unavailable or changed"
+            ) from exc
+        media = mimetypes.guess_type(rel)[0]
+        if not media or not media.startswith("image/"):
+            raise HTTPException(status_code=404, detail="image type unavailable")
+        return Response(content, media_type=media)
 
     @app.post("/api/review/{index}", dependencies=[Depends(require_header_token)])
     def review(index: int, body: ReviewIn) -> dict[str, Any]:
         rel = item(index).relpath
-        return {"file": rel, **record_review(out_dir, rel, body.status, body.note)}
+        try:
+            return {
+                "file": rel,
+                **record_review(
+                    out_dir,
+                    rel,
+                    body.status,
+                    body.note,
+                    expected_snapshot=snapshot,
+                    expected_summary=summary_snapshot,
+                ),
+            }
+        except DrishtiError as exc:
+            raise HTTPException(
+                status_code=409, detail="review state invalid, locked or stale"
+            ) from exc
 
     return app
 

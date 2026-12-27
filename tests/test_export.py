@@ -46,7 +46,7 @@ def test_yolo_round_trip(results: list[ImageResult], tmp_path: Path) -> None:
     written = write_yolo(results, NAMES, tmp_path)
     assert written == 2
     assert (tmp_path / CLASSES_FILE).read_text() == "person\ncar\nboat\n"
-    assert (tmp_path / LABELS_DIR / "sub/b.txt").read_text() == ""  # confirmed negative
+    assert (tmp_path / LABELS_DIR / "sub/b.txt").read_text() == ""  # no retained model detections
     assert not (tmp_path / LABELS_DIR / "broken.txt").exists()  # failure is not a negative
 
     names, rows = read_yolo(tmp_path)
@@ -125,7 +125,9 @@ def test_coco_round_trip(results: list[ImageResult], tmp_path: Path) -> None:
 
 
 def test_coco_ids_are_unique_and_consistent(results: list[ImageResult]) -> None:
-    doc = to_coco(results * 2, NAMES)
+    doc = to_coco(results, NAMES)
+    with pytest.raises(AnnotationFormatError, match="duplicate image"):
+        to_coco(results * 2, NAMES)
     ann_ids = [a["id"] for a in doc["annotations"]]
     img_ids = {i["id"] for i in doc["images"]}
     assert len(set(ann_ids)) == len(ann_ids)
@@ -196,3 +198,44 @@ def test_read_coco_bad_json(tmp_path: Path) -> None:
     path.write_text("{not json")
     with pytest.raises(AnnotationFormatError, match="cannot read"):
         read_coco(path)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../outside.jpg",
+        "/outside.jpg",
+        "folder/../../escape.png",
+        "C:/escape.png",
+        "folder\\escape.png",
+    ],
+)
+def test_traversal_paths_rejected(tmp_path: Path, name: str) -> None:
+    path = tmp_path / "test.json"
+    path.write_text(
+        json.dumps(_coco(images=[{"id": 1, "file_name": name, "width": 10, "height": 10}]))
+    )
+    with pytest.raises(AnnotationFormatError, match="unsafe relative"):
+        read_coco(path)
+    with pytest.raises(AnnotationFormatError, match="unsafe relative"):
+        write_yolo([ImageResult(name, 10, 10)], NAMES, tmp_path / "out")
+
+
+def test_nonpositive_dimensions_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "test.json"
+    path.write_text(
+        json.dumps(_coco(images=[{"id": 1, "file_name": "a.jpg", "width": 0, "height": 10}]))
+    )
+    with pytest.raises(AnnotationFormatError, match="dimensions"):
+        read_coco(path)
+
+
+def test_symlinked_output_parent_rejected(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    outside = tmp_path / "outside"
+    out.mkdir()
+    outside.mkdir()
+    (out / LABELS_DIR).symlink_to(outside, target_is_directory=True)
+    with pytest.raises(AnnotationFormatError, match="symlink"):
+        write_yolo([ImageResult("a.jpg", 10, 10)], NAMES, out)
+    assert list(outside.iterdir()) == []

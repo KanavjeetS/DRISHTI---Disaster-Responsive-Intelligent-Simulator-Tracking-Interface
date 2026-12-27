@@ -1,4 +1,4 @@
-# Real-model smoke run
+# Historical real-model smoke run (not current verification)
 
 These files come from one run of [`scripts/smoke_run.sh`](../../scripts/smoke_run.sh) with
 the stock Ultralytics YOLO11n weights. They are committed so the numbers quoted in the
@@ -9,16 +9,13 @@ main README can be traced to an actual run.
 | `run_summary.json` | The `run_summary.json` the CLI wrote (absolute paths replaced) |
 | `log_head.jsonl` | First three and last two structured log lines from the same run |
 
-## Command
+## Reproduction status
 
-```bash
-uv sync --locked --extra yolo
-curl -L -o yolo11n.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt
-PYTHON=.venv/bin/python scripts/smoke_run.sh yolo11n.pt
-# inside the script:
-#   python -m drishti --log-format json annotate data/samples -o runs/smoke \
-#     --weights yolo11n.pt --device cpu --conf 0.25 --format yolo --format coco
-```
+The historical invocation used bundled samples whose per-image source attribution and
+licenses remain unresolved. Do not rerun the legacy script on them, reuse them or
+redistribute them until the rights are verified. The upgrade did not rerun this
+historical dataset. Use only appropriately licensed civilian supply-only still images
+for a new smoke run; see the main README.
 
 ## Environment of the recorded run (2026-12-21)
 

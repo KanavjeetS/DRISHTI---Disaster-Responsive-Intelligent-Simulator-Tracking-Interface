@@ -10,7 +10,8 @@ Output layout produced by ``drishti annotate`` (all paths relative to the output
 Conventions:
 * COCO ``category_id`` is ``class_id + 1`` (COCO ids start at 1); YOLO ids are 0-based.
 * An image that was read but produced no detections gets an *empty* label file and a
-  COCO image entry with no annotations: it is a confirmed negative, not missing data.
+  COCO image entry with no annotations: the model emitted no retained boxes;
+  this is not human-confirmed absence.
 * An image that could not be read gets neither; it is listed in ``run_summary.json``.
 """
 
@@ -19,12 +20,17 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from drishti import __version__
 from drishti.errors import AnnotationFormatError
-from drishti.fsutil import atomic_write_json, atomic_write_text
+from drishti.fsutil import (
+    atomic_write_json,
+    atomic_write_text,
+    safe_output_path,
+    safe_relative_path,
+)
 from drishti.records import BBox, Detection, ImageResult
 
 LABELS_DIR = "labels"
@@ -38,11 +44,17 @@ def _ordered_names(class_names: Mapping[int, str]) -> list[str]:
     ids = sorted(class_names)
     if ids != list(range(len(ids))):
         raise AnnotationFormatError(f"YOLO class ids must be contiguous from 0, got {ids[:10]}")
-    return [class_names[i] for i in ids]
+    names = [class_names[i] for i in ids]
+    if any(
+        not isinstance(n, str) or not n.strip() or n.strip() != n or "\n" in n or "\r" in n
+        for n in names
+    ) or len(set(names)) != len(names):
+        raise AnnotationFormatError("class names must be unique nonblank single lines")
+    return names
 
 
 def label_relpath(image_relpath: str) -> str:
-    return PurePosixPath(image_relpath).with_suffix(".txt").as_posix()
+    return safe_relative_path(image_relpath).with_suffix(".txt").as_posix()
 
 
 def write_yolo(
@@ -59,17 +71,18 @@ def write_yolo(
     """
     ok = [r for r in results if r.ok]
     targets: dict[str, str] = {}
+    writes: list[tuple[Path, str]] = []
+    names = _ordered_names(class_names)
     for r in ok:
         target = label_relpath(r.relpath)
-        if target in targets:
+        key = target.casefold()
+        if key in targets:
             raise AnnotationFormatError(
-                f"{targets[target]!r} and {r.relpath!r} would both write {target!r}; "
+                f"{targets[key]!r} and {r.relpath!r} would both write {target!r}; "
                 "rename one of them"
             )
-        targets[target] = r.relpath
-
-    atomic_write_text(out_dir / CLASSES_FILE, "\n".join(_ordered_names(class_names)) + "\n")
-    for r in ok:
+        targets[key] = r.relpath
+        _validate_result(r, class_names)
         lines = []
         for d in r.detections:
             cx, cy, w, h = d.box.to_yolo(r.width, r.height)
@@ -77,10 +90,23 @@ def write_yolo(
             if include_confidence:
                 row += f" {d.confidence:.6f}"
             lines.append(row)
-        atomic_write_text(
-            out_dir / LABELS_DIR / label_relpath(r.relpath),
-            "\n".join(lines) + ("\n" if lines else ""),
+        writes.append(
+            (
+                safe_output_path(out_dir, f"{LABELS_DIR}/{target}"),
+                "\n".join(lines) + ("\n" if lines else ""),
+            )
         )
+
+    classes = safe_output_path(out_dir, CLASSES_FILE)
+    labels = safe_output_path(out_dir, LABELS_DIR)
+    if classes.exists() or (labels.exists() and any(labels.iterdir())):
+        raise AnnotationFormatError(
+            "refusing to overwrite an existing YOLO export; use a fresh destination"
+        )
+    atomic_write_text(classes, "\n".join(names) + "\n")
+    for path, text in writes:
+        atomic_write_text(path, text)
+
     return len(ok)
 
 
@@ -119,19 +145,24 @@ def parse_yolo_line(line: str, *, where: str = "") -> YoloRow:
     if not all(0.0 <= v <= 1.0 for v in (cx, cy, w, h)):
         raise AnnotationFormatError(f"{where}: coordinates must be normalised to [0, 1]")
     conf = values[4] if len(values) == 5 else None
+    if conf is not None and not 0.0 <= conf <= 1.0:
+        raise AnnotationFormatError(f"{where}: confidence must be in [0, 1]")
+    if w <= 0 or h <= 0:
+        raise AnnotationFormatError(f"{where}: box size must be positive")
     return YoloRow(class_id, cx, cy, w, h, conf)
 
 
 def read_yolo(out_dir: Path) -> tuple[list[str], dict[str, list[YoloRow]]]:
     """Read ``classes.txt`` and every label file. Keys are label paths without ``.txt``."""
-    classes_path = out_dir / CLASSES_FILE
+    classes_path = safe_output_path(out_dir, CLASSES_FILE)
     if not classes_path.is_file():
         raise AnnotationFormatError(f"missing {classes_path}")
     names = [n.strip() for n in classes_path.read_text(encoding="utf-8").splitlines() if n.strip()]
-    labels_root = out_dir / LABELS_DIR
+    labels_root = safe_output_path(out_dir, LABELS_DIR)
     rows: dict[str, list[YoloRow]] = {}
     for path in sorted(labels_root.rglob("*.txt")):
-        key = path.relative_to(labels_root).with_suffix("").as_posix()
+        path = safe_output_path(labels_root, path.relative_to(labels_root).as_posix())
+        key = path.relative_to(labels_root.resolve()).with_suffix("").as_posix()
         rows[key] = [
             parse_yolo_line(line, where=f"{path.name}:{n}")
             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1)
@@ -141,11 +172,29 @@ def read_yolo(out_dir: Path) -> tuple[list[str], dict[str, list[YoloRow]]]:
 
 
 # --------------------------------------------------------------------------- COCO
+def _validate_result(result: ImageResult, class_names: Mapping[int, str]) -> None:
+    safe_relative_path(result.relpath)
+    if result.width <= 0 or result.height <= 0:
+        raise AnnotationFormatError("image dimensions must be positive")
+    for det in result.detections:
+        if class_names.get(det.class_id) != det.label:
+            raise AnnotationFormatError("detection class does not match class mapping")
+        if det.box.clip(result.width, result.height).area <= 0:
+            raise AnnotationFormatError("bounding box must have positive area inside image")
+
+
 def to_coco(results: Iterable[ImageResult], class_names: Mapping[int, str]) -> dict[str, Any]:
     images: list[dict[str, Any]] = []
     annotations: list[dict[str, Any]] = []
     ann_id = 1
+    paths: set[str] = set()
+    _ordered_names(class_names)
     for image_id, r in enumerate((r for r in results if r.ok), start=1):
+        _validate_result(r, class_names)
+        key = r.relpath.casefold()
+        if key in paths:
+            raise AnnotationFormatError("duplicate image file path")
+        paths.add(key)
         images.append(
             {"id": image_id, "file_name": r.relpath, "width": r.width, "height": r.height}
         )
@@ -182,11 +231,22 @@ def write_coco(
     results: Iterable[ImageResult], class_names: Mapping[int, str], path: Path
 ) -> dict[str, Any]:
     doc = to_coco(results, class_names)
-    atomic_write_json(path, doc)
+    atomic_write_json(safe_output_path(path.parent, path.name), doc)
     return doc
 
 
+def _unique_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, val in pairs:
+        if key in result:
+            raise AnnotationFormatError("duplicate JSON object key")
+        result[key] = val
+    return result
+
+
 def _require(obj: Mapping[str, Any], key: str, kind: type | tuple[type, ...], where: str) -> Any:
+    if not isinstance(obj, Mapping):
+        raise AnnotationFormatError(f"{where}: expected an object")
     if key not in obj:
         raise AnnotationFormatError(f"{where}: missing key {key!r}")
     value = obj[key]
@@ -198,8 +258,14 @@ def _require(obj: Mapping[str, Any], key: str, kind: type | tuple[type, ...], wh
 def read_coco(path: Path) -> tuple[dict[int, str], list[ImageResult]]:
     """Parse and validate a COCO file written by :func:`write_coco` (or a compatible tool)."""
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        if path.is_symlink() or not path.is_file():
+            raise AnnotationFormatError("COCO file must be regular and non-symlinked")
+        with path.open("rb") as stream:
+            raw = stream.read(64 * 1024 * 1024 + 1)
+        if len(raw) > 64 * 1024 * 1024:
+            raise AnnotationFormatError("COCO file exceeds 64 MiB")
+        doc = json.loads(raw, object_pairs_hook=_unique_json_pairs)
+    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise AnnotationFormatError(f"cannot read COCO file {path}: {exc}") from exc
     if not isinstance(doc, dict):
         raise AnnotationFormatError("COCO root must be an object")
@@ -211,17 +277,24 @@ def read_coco(path: Path) -> tuple[dict[int, str], list[ImageResult]]:
             raise AnnotationFormatError(f"category id {cid} is invalid or duplicated")
         names[cid - 1] = str(_require(cat, "name", str, "category"))
 
+    if len(set(names.values())) != len(names) or any(not name.strip() for name in names.values()):
+        raise AnnotationFormatError("duplicate or blank class name")
     images: dict[int, dict[str, Any]] = {}
+    paths: set[str] = set()
     for img in _require(doc, "images", list, "root"):
         iid = _require(img, "id", int, "image")
         if iid in images:
             raise AnnotationFormatError(f"duplicate image id {iid}")
-        images[iid] = {
-            "file_name": _require(img, "file_name", str, f"image {iid}"),
-            "width": _require(img, "width", int, f"image {iid}"),
-            "height": _require(img, "height", int, f"image {iid}"),
-            "dets": [],
-        }
+        filename = _require(img, "file_name", str, f"image {iid}")
+        safe_relative_path(filename)
+        if filename.casefold() in paths:
+            raise AnnotationFormatError("duplicate image file path")
+        paths.add(filename.casefold())
+        width = _require(img, "width", int, f"image {iid}")
+        height = _require(img, "height", int, f"image {iid}")
+        if width <= 0 or height <= 0:
+            raise AnnotationFormatError("image dimensions must be positive")
+        images[iid] = {"file_name": filename, "width": width, "height": height, "dets": []}
 
     seen_ann: set[int] = set()
     for ann in _require(doc, "annotations", list, "root"):
@@ -237,11 +310,20 @@ def read_coco(path: Path) -> tuple[dict[int, str], list[ImageResult]]:
             raise AnnotationFormatError(f"annotation {aid} references unknown category")
         bbox = _require(ann, "bbox", list, f"annotation {aid}")
         try:
+            if any(
+                not isinstance(value, (int, float)) or isinstance(value, bool) for value in bbox
+            ):
+                raise ValueError("bbox must contain numbers")
             box = BBox.from_coco(bbox)
+            if box.area <= 0 or box.clip(images[iid]["width"], images[iid]["height"]).area <= 0:
+                raise ValueError("bbox must have positive area inside image")
         except (TypeError, ValueError) as exc:
             raise AnnotationFormatError(f"annotation {aid}: bad bbox {bbox!r}") from exc
         try:
-            score = float(ann.get("score", 1.0))
+            raw_score = ann.get("score", 1.0)
+            if not isinstance(raw_score, (float, int)) or isinstance(raw_score, bool):
+                raise ValueError("confidence must be numeric")
+            score = float(raw_score)
             det = Detection(class_id, names[class_id], score, box)
         except (TypeError, ValueError) as exc:
             raise AnnotationFormatError(f"annotation {aid}: {exc}") from exc
@@ -262,5 +344,5 @@ def read_coco(path: Path) -> tuple[dict[int, str], list[ImageResult]]:
 # ------------------------------------------------------------------------- Summary
 def write_summary(summary: Mapping[str, Any], out_dir: Path) -> Path:
     path = out_dir / SUMMARY_FILE
-    atomic_write_json(path, dict(summary))
+    atomic_write_json(safe_output_path(out_dir, SUMMARY_FILE), dict(summary))
     return path

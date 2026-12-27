@@ -73,7 +73,11 @@ def test_tampered_coco_cannot_escape_source_root(out_dir: Path, tmp_path: Path) 
     coco = json.loads((out_dir / COCO_FILE).read_text())
     coco["images"][0]["file_name"] = "../secret.png"
     (out_dir / COCO_FILE).write_text(json.dumps(coco))
-    client = TestClient(create_app(out_dir, TOKEN))
+    try:
+        app = create_app(out_dir, TOKEN)
+    except DrishtiError:
+        return
+    client = TestClient(app)
     assert client.get("/api/image/0", params={"t": TOKEN}).status_code == 404
 
 
@@ -139,3 +143,52 @@ def test_corrupt_review_file(out_dir: Path) -> None:
     (out_dir / REVIEW_FILE).write_text("[]")
     with pytest.raises(DrishtiError, match="JSON object"):
         load_reviews(out_dir)
+
+
+def test_stale_review_and_unknown_image_fail_closed(out_dir: Path) -> None:
+    with pytest.raises(DrishtiError, match="not part"):
+        record_review(out_dir, "../secret.png", "accepted")
+    record_review(out_dir, "a.png", "accepted")
+    coco = out_dir / COCO_FILE
+    coco.write_text(coco.read_text() + "\n")
+    with pytest.raises(DrishtiError, match="stale"):
+        load_reviews(out_dir)
+
+
+def test_review_lock_and_existing_export_fail_closed(out_dir: Path, tmp_path: Path) -> None:
+    lock = out_dir / ".review.lock"
+    lock.mkdir()
+    with pytest.raises(DrishtiError, match="locked"):
+        record_review(out_dir, "a.png", "accepted")
+    lock.rmdir()
+    record_review(out_dir, "a.png", "accepted")
+    dest = tmp_path / "new"
+    export_reviewed(out_dir, dest)
+    with pytest.raises(DrishtiError, match="already exists"):
+        export_reviewed(out_dir, dest)
+
+
+def test_legacy_and_duplicate_review_entries_rejected(out_dir: Path) -> None:
+    path = out_dir / REVIEW_FILE
+    path.write_text('{"a.png":{"status":"accepted"}}')
+    with pytest.raises(DrishtiError, match="unbound"):
+        load_reviews(out_dir)
+    path.write_text('{"a.png":{},"a.png":{}}')
+    with pytest.raises(DrishtiError, match="duplicate"):
+        load_reviews(out_dir)
+
+
+def test_changed_source_bytes_reject_review_and_export(
+    client: TestClient, out_dir: Path, image_root: Path, tmp_path: Path
+) -> None:
+    record_review(out_dir, "a.png", "accepted")
+    path = image_root / "a.png"
+    path.write_bytes(path.read_bytes() + b"changed")
+    headers = {"X-Drishti-Token": TOKEN}
+    assert client.get("/api/image/0", headers=headers).status_code == 409
+    assert (
+        client.post("/api/review/0", headers=headers, json={"status": "accepted"}).status_code
+        == 409
+    )
+    with pytest.raises(DrishtiError, match="source image bytes changed"):
+        export_reviewed(out_dir, tmp_path / "stale")
