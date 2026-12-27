@@ -10,11 +10,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from drishti.detector import Detector
+from drishti.detector import Detector, UltralyticsDetector
 from drishti.discovery import DEFAULT_EXTENSIONS, find_images
 from drishti.errors import ImageReadError
+from drishti.evaluation import SAFE_CLASSES
 from drishti.filtering import FilterConfig, apply_filter
-from drishti.imaging import draw_detections, load_image
+from drishti.fsutil import safe_output_path
+from drishti.imaging import draw_detections, load_image_with_digest
 from drishti.logging_setup import get_logger
 from drishti.records import ImageResult
 
@@ -26,6 +28,7 @@ class RunReport:
     filter_config: FilterConfig
     results: list[ImageResult] = field(default_factory=list)
     started_at: str = ""
+    source_sha256: dict[str, str] = field(default_factory=dict)
     elapsed_s: float = 0.0
 
     @property
@@ -60,6 +63,7 @@ class RunReport:
                 else None,
                 "min_box_area": self.filter_config.min_box_area,
             },
+            "source_sha256": dict(self.source_sha256),
             "failures": [{"image": r.relpath, "error": r.error} for r in self.failed],
         }
 
@@ -97,11 +101,30 @@ def run_batch(
         rel = path.relative_to(root).as_posix()
         t0 = time.perf_counter()
         try:
-            image = load_image(path)
-            raw = detector.detect(image, min_confidence=filter_config.model_floor)
-            kept = apply_filter(raw, filter_config)
+            if path.is_symlink() or not path.resolve().is_relative_to(root):
+                raise ImageReadError("source no longer resolves inside input directory")
+            image, source_digest = load_image_with_digest(path, root)
+            if (
+                isinstance(detector, UltralyticsDetector)
+                and filter_config.include_classes
+                and filter_config.include_classes <= SAFE_CLASSES
+            ):
+                raw = detector.detect_supplies(
+                    image,
+                    min_confidence=filter_config.model_floor,
+                    labels=filter_config.include_classes,
+                )
+            else:
+                raw = detector.detect(image, min_confidence=filter_config.model_floor)
+            # Annotation integrity: discard degenerate or entirely outside-image
+            # boxes; never export them as valid training labels.
+            kept = [
+                d
+                for d in apply_filter(raw, filter_config)
+                if d.box.clip(image.width, image.height).area > 0
+            ]
             if annotated_dir is not None:
-                target = annotated_dir / rel
+                target = safe_output_path(annotated_dir, rel)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 draw_detections(image, kept).save(target)
         except ImageReadError as exc:
@@ -113,6 +136,7 @@ def run_batch(
             )
             log.error("image_failed", extra={"image": rel, "error": result.error})
         else:
+            report.source_sha256[rel] = source_digest
             result = ImageResult(
                 relpath=rel,
                 width=image.width,

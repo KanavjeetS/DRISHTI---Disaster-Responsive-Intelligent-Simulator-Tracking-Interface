@@ -106,7 +106,7 @@ def test_output_inside_input_is_not_reingested(
     make_image("a.png")
     out = image_root / "out"
     assert main(["annotate", str(image_root), "-o", str(out)], detector_factory=factory) == 0
-    assert main(["annotate", str(image_root), "-o", str(out)], detector_factory=factory) == 0
+    assert main(["annotate", str(image_root), "-o", str(out)], detector_factory=factory) == 2
     summary = json.loads((out / SUMMARY_FILE).read_text())
     assert summary["images_total"] == 1
 
@@ -168,7 +168,9 @@ def test_export_reviewed_command(
     make_image("b.png")
     out = tmp_path / "out"
     main(["annotate", str(image_root), "-o", str(out)], detector_factory=factory)
-    (out / "review.json").write_text(json.dumps({"b.png": {"status": "accepted"}}))
+    from drishti.review_store import record_review
+
+    record_review(out, "b.png", "accepted")
     capsys.readouterr()
     assert main(["export-reviewed", str(out), "-d", str(tmp_path / "acc")]) == 0
     assert json.loads(capsys.readouterr().out) == {"images": 1, "detections": 2}

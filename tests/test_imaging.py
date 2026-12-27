@@ -58,3 +58,19 @@ def test_draw_detections_label_at_top_edge() -> None:
     img = Image.new("RGB", (50, 50))
     out = draw_detections(img, [Detection(1, "car", 0.5, BBox(0, 0, 49, 49))])
     assert out.size == (50, 50)
+
+
+def test_bounded_source_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from drishti.imaging import load_image_with_digest, read_image_bytes
+
+    p = tmp_path / "nested" / "image.png"
+    p.parent.mkdir()
+    Image.new("RGB", (20, 10)).save(p)
+    monkeypatch.setattr("drishti.imaging.MAX_IMAGE_PIXELS", 100)
+    with pytest.raises(ImageReadError, match="megapixels"):
+        load_image_with_digest(p, tmp_path)
+    monkeypatch.setattr("drishti.imaging.MAX_IMAGE_BYTES", 10)
+    with pytest.raises(ImageReadError, match="bounded"):
+        read_image_bytes(p, tmp_path)
+    with pytest.raises(ImageReadError):
+        read_image_bytes(tmp_path.parent / "outside.png", tmp_path)

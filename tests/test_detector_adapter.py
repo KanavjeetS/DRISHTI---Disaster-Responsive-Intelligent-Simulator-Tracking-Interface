@@ -114,3 +114,18 @@ def test_load_failure_and_bad_imgsz() -> None:
         UltralyticsDetector("broken.pt")
     with pytest.raises(DetectorUnavailableError, match="multiple of 32"):
         UltralyticsDetector("yolo11n.pt", imgsz=100)
+
+
+def test_supply_mode_filters_model_classes() -> None:
+    from drishti.detector import UltralyticsDetector
+
+    detector = UltralyticsDetector("yolo11n.pt")
+    detector._names[2] = "bottle"  # controlled stand-in model label
+    _FakeYOLO.rows = [(1.0, 1.0, 5.0, 5.0, 2, 0.8), (1.0, 1.0, 5.0, 5.0, 0, 0.8)]
+    result = detector.detect_supplies(
+        Image.new("RGB", (10, 10)), min_confidence=0.1, labels=["bottle"]
+    )
+    assert _FakeYOLO.instances[0].predict_kwargs["classes"] == [2]
+    assert [d.label for d in result] == ["bottle"]
+    with pytest.raises(DetectorUnavailableError, match="unsupported civilian"):
+        detector.detect_supplies(Image.new("RGB", (10, 10)), min_confidence=0.1, labels=["person"])

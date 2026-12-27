@@ -7,13 +7,14 @@ weights are needed to exercise the pipeline, exporters or review server.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from PIL import Image
 
 from drishti.errors import DetectorUnavailableError
+from drishti.evaluation import SAFE_CLASSES
 from drishti.records import BBox, Detection
 
 
@@ -71,6 +72,28 @@ class UltralyticsDetector:
         return self._names
 
     def detect(self, image: Image.Image, *, min_confidence: float) -> list[Detection]:
+        return self._predict(image, min_confidence=min_confidence)
+
+    def detect_supplies(
+        self, image: Image.Image, *, min_confidence: float, labels: Collection[str]
+    ) -> list[Detection]:
+        """Restrict the existing backend to explicit civilian supply classes."""
+        if (
+            not labels
+            or not set(labels) <= SAFE_CLASSES
+            or not set(labels) <= set(self._names.values())
+        ):
+            raise DetectorUnavailableError("unknown or unsupported civilian supply labels")
+        ids = [cid for cid, name in self._names.items() if name in labels]
+        return [
+            d
+            for d in self._predict(image, min_confidence=min_confidence, classes=ids)
+            if d.class_id in ids
+        ]
+
+    def _predict(
+        self, image: Image.Image, *, min_confidence: float, classes: list[int] | None = None
+    ) -> list[Detection]:
         results = self._model.predict(
             source=image,  # PIL RGB in, so ultralytics never re-decodes from disk
             conf=min_confidence,
@@ -78,6 +101,7 @@ class UltralyticsDetector:
             imgsz=self._imgsz,
             device=self._device,
             verbose=False,
+            **({"classes": classes} if classes is not None else {}),
         )
         boxes = results[0].boxes
         if boxes is None or len(boxes) == 0:

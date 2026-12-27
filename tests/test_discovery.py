@@ -53,3 +53,13 @@ def test_missing_or_file_root(tmp_path: Path) -> None:
     f.write_bytes(b"x")
     with pytest.raises(NotADirectoryError):
         find_images(f)
+
+
+def test_symlinked_source_file_is_not_read(
+    make_image: MakeImage, image_root: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "private.png"
+    outside.write_bytes(b"private")
+    (image_root / "outside.png").symlink_to(outside)
+    make_image("safe.png")
+    assert rels(image_root, find_images(image_root)) == ["safe.png"]

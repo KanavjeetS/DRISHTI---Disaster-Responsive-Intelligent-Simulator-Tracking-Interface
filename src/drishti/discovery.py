@@ -23,7 +23,7 @@ def find_images(
     * Hidden files and anything inside hidden directories are skipped.
     * Anything at or below a path in ``exclude`` is skipped, so an output directory
       placed inside the input folder is never re-ingested on a second run.
-    * Symlinked directories are not followed (avoids cycles).
+    * Symlinked files and directories are excluded (privacy and cycle safety).
     """
     if not root.exists():
         raise FileNotFoundError(f"input folder does not exist: {root}")
@@ -40,9 +40,12 @@ def find_images(
         rel_parts = path.relative_to(root).parts
         if any(part.startswith(".") for part in rel_parts):
             continue
-        if path.suffix.lower() not in wanted or not path.is_file():
+        if path.is_symlink() or path.suffix.lower() not in wanted or not path.is_file():
             continue
-        if any(path == ex or ex in path.parents for ex in excluded):
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root) or any(
+            resolved == ex or ex in resolved.parents for ex in excluded
+        ):
             continue
         found.append(path)
     found.sort(key=lambda p: p.relative_to(root).as_posix())

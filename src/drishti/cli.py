@@ -6,6 +6,7 @@ Exit codes: 0 success, 1 finished but some images failed, 2 usage/config/model e
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from collections.abc import Callable, Sequence
@@ -22,6 +23,7 @@ from drishti.config import (
 )
 from drishti.detector import Detector, UltralyticsDetector
 from drishti.errors import DrishtiError
+from drishti.evaluation import evaluate_coco
 from drishti.export import COCO_FILE, write_coco, write_summary, write_yolo
 from drishti.filtering import FilterConfig
 from drishti.logging_setup import configure_logging, get_logger
@@ -93,6 +95,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("accepted", "rejected", "pending"),
         help="statuses to include (default: accepted); repeatable",
     )
+    ev = sub.add_parser(
+        "evaluate", help="evaluate manifest-selected civilian supply labels offline"
+    )
+    ev.add_argument("--truth", type=Path, required=True)
+    ev.add_argument("--predictions", type=Path, required=True)
+    ev.add_argument("--manifest", type=Path, required=True)
+    ev.add_argument("--iou", type=float, default=0.5)
+    ev.add_argument("--confidence", type=float, default=0.0)
     return parser
 
 
@@ -127,11 +137,16 @@ def cmd_annotate(args: argparse.Namespace, factory: DetectorFactory) -> int:
     log = get_logger()
     settings = resolve_settings(args)
     source: Path = args.source
-    out: Path = args.out.resolve()
+    out: Path = args.out.absolute()
     if not source.is_dir():
         raise DrishtiError(f"input folder not found: {source}")
+    if out.exists() or out.is_symlink():
+        raise DrishtiError("output destination already exists; use a fresh run directory")
     detector = factory(settings.model)
-    out.mkdir(parents=True, exist_ok=True)
+    try:
+        out.mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        raise DrishtiError(f"cannot create fresh output directory: {exc}") from exc
     report = run_batch(
         source,
         detector,
@@ -153,6 +168,9 @@ def cmd_annotate(args: argparse.Namespace, factory: DetectorFactory) -> int:
     summary = report.summary()
     summary["model"] = {"weights": settings.model.weights, "imgsz": settings.model.imgsz}
     summary["formats"] = sorted(settings.formats)
+    summary["run_integrity_version"] = 1
+    if "coco" in settings.formats:
+        summary["annotation_sha256"] = hashlib.sha256((out / COCO_FILE).read_bytes()).hexdigest()
     write_summary(summary, out)
     log.info("outputs_written", extra={"out": str(out)})
     print(
@@ -208,8 +226,18 @@ def main(
             return cmd_classes(args, factory)
         if args.command == "review":
             return cmd_review(args)
+        if args.command == "evaluate":
+            result = evaluate_coco(
+                args.truth,
+                args.predictions,
+                args.manifest,
+                iou_threshold=args.iou,
+                confidence_threshold=args.confidence,
+            )
+            print(json.dumps(result, indent=2, allow_nan=False))
+            return EXIT_OK if result["coverage"]["complete"] else EXIT_PARTIAL
         return cmd_export_reviewed(args)
-    except DrishtiError as exc:
+    except (DrishtiError, OSError) as exc:
         if args.log_format == "json":  # keep stderr machine-readable
             get_logger().error("aborted", extra={"error": str(exc)})
         else:

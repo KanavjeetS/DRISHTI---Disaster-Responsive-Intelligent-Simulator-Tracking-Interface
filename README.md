@@ -8,10 +8,11 @@
 
 ## The problem
 
-Teams building detection datasets from field imagery (drone passes, street-level photos
-after a flood or earthquake) spend most of their time drawing the same boxes around
-people, vehicles and boats. A pretrained detector can draw a first pass, but only if
-its output is easy to filter, check and turn into training labels.
+Humanitarian logistics teams preparing civilian supply-photo datasets spend time
+annotating ordinary objects, such as bottles, bags and other supplies. A pretrained
+detector can propose first-pass labels when its output is easy to filter, check and
+export for human review. Use only imagery with verified rights and a legitimate
+civilian purpose.
 
 DRISHTI does that first pass and the bookkeeping around it:
 
@@ -26,19 +27,20 @@ DRISHTI does that first pass and the bookkeeping around it:
 It is an assistant for human labellers, not an autonomous disaster detector. See
 [Limits](#limits) and [Roadmap](#roadmap).
 
-## One real result
+## Historical smoke result (not an accuracy benchmark)
 
-Stock `yolo11n.pt` (COCO-80 classes) on the 98 bundled sample images, CPU only:
+A previous repository run reported stock `yolo11n.pt` (COCO-80 classes) on the 98 bundled sample images, CPU only:
 
 | Images read | With detections | Detections (conf >= 0.25) | Top class | Wall time |
 | --- | --- | --- | --- | --- |
 | 98 / 98 | 84 | 181 | `person` (58) | 7.1 s on a shared 4-vCPU VM |
 
-Reproduce with `scripts/smoke_run.sh`; the run's own summary and log lines are in
-[`docs/smoke/`](docs/smoke/README.md). Timing varied between 6.4 s and 15.7 s across three
-runs on the same shared machine; the detection counts did not change. No accuracy figure
-is claimed: the samples are everyday COCO-style scenes without ground truth in this repo,
-not disaster imagery.
+The historical summary and log lines are in [`docs/smoke/`](docs/smoke/README.md);
+these numbers have not been independently reproduced in this upgrade. The bundled
+images are everyday COCO-style scenes without ground truth in this repo, not disaster
+imagery. Their individual source attribution and license are unresolved; do not reuse
+or redistribute them, and do not run the legacy bundled-image smoke script until
+the rights are verified. No detection-accuracy or disaster-performance figure is claimed.
 
 ## How it works
 
@@ -72,8 +74,8 @@ flowchart LR
 
 ## Quickstart
 
-Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). The run above used these
-steps (the annotate step through `scripts/smoke_run.sh`).
+Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/). Use a private folder
+of verified licensed, civilian supply-only still images. Do not use the bundled images.
 
 ```bash
 git clone https://github.com/KanavjeetS/DRISHTI---Disaster-Responsive-Intelligent-Simulator-Tracking-Interface drishti
@@ -82,9 +84,9 @@ uv sync --locked --extra yolo --extra review     # yolo pulls in PyTorch (severa
 curl -L -o yolo11n.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt
 
 uv run drishti classes --weights yolo11n.pt      # what the model can detect
-uv run drishti annotate data/samples -o runs/smoke --weights yolo11n.pt --device cpu
-uv run drishti review runs/smoke                 # prints http://127.0.0.1:8765/#t=<token>
-uv run drishti export-reviewed runs/smoke -d runs/accepted
+uv run drishti annotate /path/to/licensed-supply-photos -o runs/supply-demo --weights yolo11n.pt --device cpu --classes bottle,backpack,umbrella,suitcase
+uv run drishti review runs/supply-demo                 # prints http://127.0.0.1:8765/#t=<token>
+uv run drishti export-reviewed runs/supply-demo -d runs/accepted
 ```
 
 `pip install -e '.[yolo,review]'` works too if you do not use uv.
@@ -94,14 +96,16 @@ uv run drishti export-reviewed runs/smoke -d runs/accepted
 ```bash
 drishti annotate SRC -o OUT \
   --conf 0.3 \                         # global minimum confidence
-  --class-threshold person=0.2 \       # per-class override (repeatable)
-  --classes person,car,truck,boat \    # keep only these classes
+  --class-threshold bottle=0.2 \       # per-class override (repeatable)
+  --classes bottle,backpack,suitcase \ # civilian supply classes only
   --format coco \                      # yolo and/or coco (default both)
   --yolo-conf-column \                 # add the score as a 6th YOLO column
   --no-annotated --no-recursive \
   --config examples/drishti.toml       # TOML settings; flags override it
 drishti --log-format json annotate ...  # one JSON object per log line on stderr
 ```
+
+Use a fresh output directory for every run and review export; existing output is never overwritten. Keep outputs outside input trees when starting another run. A complete run summary contains the per-source SHA-256 bytes and annotation SHA-256; incomplete runs lack the final summary. Input files over 64 MiB or decoded images over 40 megapixels are refused. Symlinked input and output components, path traversal, malformed dimensions/boxes and duplicate file names are rejected. POSIX image reads use no-follow descriptor traversal; Windows input/output roots must be trusted, non-mutating directories.
 
 Exit codes: `0` success, `1` finished but some images could not be processed (listed in
 `run_summary.json`), `2` bad arguments, config or model.
@@ -115,7 +119,7 @@ OUT/
   annotations.coco.json     COCO instances; category_id = class_id + 1; has a "score" field
   annotated/<sub>/<file>    preview images with boxes
   run_summary.json          counts, thresholds, model, every failed image and its error
-  review.json               written by the review page
+  review.json               decisions bound to exact COCO and source-byte hashes
 ```
 
 ### Review page security
@@ -124,9 +128,18 @@ The page binds to `127.0.0.1` by default. A random token is generated per sessio
 printed once in the URL fragment; every data endpoint requires it, and the only
 state-changing endpoint requires it in an `X-Drishti-Token` header (not the query
 string), which a cross-site form cannot send. Images are served only by index into the
-run's own image list and must resolve inside the recorded source folder. Responses carry
+run's own image list and must resolve inside the recorded source folder. The source image must still match the exact bytes originally decoded. Legacy runs without integrity manifests require a fresh run; legacy decisions without hashes require a new review. Concurrent review writers use an exclusive directory lock; a crash-left lock fails closed and must be inspected before removal. Exports require a new destination and leave an incomplete marker if export fails. Responses carry
 a strict Content-Security-Policy; the page uses no inline script and inserts no HTML
 from data.
+
+## Offline civilian-supply benchmark
+
+```bash
+drishti evaluate --truth truth.coco.json --predictions runs/supply-demo/annotations.coco.json \
+  --manifest benchmark-manifest.json --iou 0.5 --confidence 0.25
+```
+
+The manifest contains dataset/source/license/split, evaluation_kind (synthetic-developer or independent-annotated), explicit supported civilian supply labels and SHA-256 of the truth file. Prediction scores are required, image ID matching is by canonical relative image name and equivalent dimensions, duplicate boxes count as false positives, and the report distinguishes missing image coverage. Threshold precision/recall and descriptive uninterpolated rank AP are not COCO mAP. Missing images count as missed positives and return partial status; no complete metric is claimed. Caller manifest fields do not independently authenticate licenses or ground-truth provenance. Supply-only YOLO runs select only the requested civilian supply class IDs in the backend and discard any other returned boxes. No person localization benchmark, tracking or operational targeting is added.
 
 ## Development
 
@@ -140,8 +153,9 @@ Tests use a scripted `FakeDetector` (`tests/conftest.py`), so they need neither 
 weights nor PyTorch. They cover box conversions, threshold edge cases, folder walking,
 unreadable and truncated images, YOLO/COCO round-trips and malformed-file validation, the
 CLI and its exit codes, JSON logging, the Ultralytics adapter (against a stand-in module),
-and the review API including token checks and path-escape attempts. An optional test runs
-the real model: `DRISHTI_WEIGHTS=yolo11n.pt uv run pytest -m model`.
+and the review API including token checks and path-escape attempts. An optional historical model test uses bundled samples; leave it skipped until
+those images’ attribution and rights are verified. For authorized supply-image smoke,
+use the supply-only CLI example above; empty detections are not confirmed negatives.
 
 CI (GitHub Actions, actions pinned by commit SHA) runs lint, types and tests on Python
 3.11 to 3.13 and a dependency audit on every push and pull request. Dependencies are
@@ -149,10 +163,10 @@ locked in `uv.lock`.
 
 ## Limits
 
-- **The stock model knows the 80 COCO classes only.** It has no notion of flood water,
-  rubble, structural damage or "survivor"; `person` is just a person. Useful disaster
-  labels need a model fine-tuned on disaster data; pass its weights with `--weights`.
-- **No accuracy is measured here.** The repository has no labelled disaster test set.
+- **The stock model knows the 80 COCO classes only.** It has no validated flood-water,
+  rubble or structural-damage capability. This upgrade is limited to civilian supply
+  annotation and offline measurement, not operational decisions or surveillance.
+- **No disaster accuracy is established.** The evaluator measures explicitly selected civilian supply labels against independently supplied annotation files; synthetic unit tests measure metric logic, not model generalization. An ordinary COCO proxy cannot establish flood or damage detection.
 - Model output is a starting point for a human, not ground truth; COCO files say so in
   their `info` block.
 - Processing is sequential, one image at a time; GPU throughput has not been measured,
@@ -171,11 +185,11 @@ Not implemented (earlier versions of this README described some of these as feat
 
 - [ ] Flood-extent segmentation
 - [ ] Rubble / structural-damage detection
-- [ ] Survivor or person-in-distress detection
-- [ ] Simulation or multi-object tracking (despite the historical repository name)
+- [ ] Supply-review workflow improvements (simulation and tracking are not implemented and outside this civilian still-image scope)
 - [ ] Parallel or batched inference
 - [ ] Box editing in the review page; active-learning loop back into fine-tuning
-- [ ] Evaluation (mAP) against a labelled disaster dataset such as xBD or FloodNet
+- [ ] Disaster-specific scene or damage evaluation against an appropriately licensed annotated dataset such as FloodNet (stock COCO model has no corresponding labels).
+- [x] Offline supply-label precision/recall and descriptive rank AP evaluator (not COCO mAP).
 
 ## License
 

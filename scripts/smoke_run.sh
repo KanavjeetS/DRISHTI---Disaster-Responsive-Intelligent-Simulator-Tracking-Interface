@@ -11,13 +11,21 @@
 # numbers quoted in the README are traceable to a real run.
 set -euo pipefail
 WEIGHTS="${1:?usage: scripts/smoke_run.sh path/to/yolo11n.pt}"
-OUT="${OUT:-runs/smoke}"
+OUT="${OUT:-runs/smoke-$(date -u +%Y%m%dT%H%M%S)}"
 PY="${PYTHON:-python}"
 export YOLO_OFFLINE=1  # no update checks or telemetry from ultralytics
 
-rm -rf "$OUT"
-mkdir -p "$OUT" docs/smoke
-LOG="$OUT/log.jsonl"
+if [ -e "$OUT" ] || [ -L "$OUT" ]; then
+  echo "Use a fresh OUT directory; existing output is not removed." >&2
+  exit 2
+fi
+mkdir -p "$(dirname "$OUT")" docs/smoke
+LOG="$OUT.log.jsonl"
+# A log is created outside the exclusive annotation output folder.
+if [ -e "$LOG" ] || [ -L "$LOG" ]; then
+  echo "Log path exists; choose a fresh OUT." >&2
+  exit 2
+fi
 status=0
 "$PY" -m drishti --log-format json annotate data/samples -o "$OUT" \
   --weights "$WEIGHTS" --device cpu --conf 0.25 --format yolo --format coco \
